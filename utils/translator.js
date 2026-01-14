@@ -2,6 +2,29 @@
 
 const GOOGLE_TRANSLATE_URL = 'https://translate.googleapis.com/translate_a/single';
 const DEEPL_API_URL = 'https://api-free.deepl.com/v2/translate';
+const DEFAULT_TIMEOUT = 10000;
+
+/**
+ * Fetch with timeout using AbortController
+ * @param {string} url - URL to fetch
+ * @param {object} options - Fetch options
+ * @param {number} timeout - Timeout in milliseconds
+ * @returns {Promise<Response>} - Fetch response
+ */
+async function fetchWithTimeout(url, options = {}, timeout = DEFAULT_TIMEOUT) {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeout);
+
+  try {
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal
+    });
+    return response;
+  } finally {
+    clearTimeout(id);
+  }
+}
 
 /**
  * Translate using Google Translate (unofficial API)
@@ -10,6 +33,10 @@ const DEEPL_API_URL = 'https://api-free.deepl.com/v2/translate';
  * @returns {Promise<string>} - Translated text
  */
 export async function translateWithGoogle(text, targetLang = 'id') {
+  if (!text || !text.trim()) {
+    throw new Error('Empty text provided');
+  }
+
   const params = new URLSearchParams({
     client: 'gtx',
     sl: 'en',
@@ -18,13 +45,18 @@ export async function translateWithGoogle(text, targetLang = 'id') {
     q: text
   });
 
-  const response = await fetch(`${GOOGLE_TRANSLATE_URL}?${params}`);
+  const response = await fetchWithTimeout(`${GOOGLE_TRANSLATE_URL}?${params}`);
   
   if (!response.ok) {
     throw new Error(`Google Translate failed: ${response.status}`);
   }
 
-  const data = await response.json();
+  let data;
+  try {
+    data = await response.json();
+  } catch (e) {
+    throw new Error('Invalid JSON response');
+  }
   
   // Response format: [[["translated text","original text",null,null,10]],null,"en",...]
   if (data && data[0] && Array.isArray(data[0])) {
@@ -42,11 +74,15 @@ export async function translateWithGoogle(text, targetLang = 'id') {
  * @returns {Promise<string>} - Translated text
  */
 export async function translateWithDeepL(text, apiKey, targetLang = 'ID') {
+  if (!text || !text.trim()) {
+    throw new Error('Empty text provided');
+  }
+
   if (!apiKey) {
     throw new Error('DeepL API key not configured');
   }
 
-  const response = await fetch(DEEPL_API_URL, {
+  const response = await fetchWithTimeout(DEEPL_API_URL, {
     method: 'POST',
     headers: {
       'Authorization': `DeepL-Auth-Key ${apiKey}`,
@@ -59,11 +95,21 @@ export async function translateWithDeepL(text, apiKey, targetLang = 'ID') {
   });
 
   if (!response.ok) {
-    const error = await response.text();
+    let error;
+    try {
+      error = await response.text();
+    } catch (e) {
+      error = 'Unknown error';
+    }
     throw new Error(`DeepL failed: ${response.status} - ${error}`);
   }
 
-  const data = await response.json();
+  let data;
+  try {
+    data = await response.json();
+  } catch (e) {
+    throw new Error('Invalid JSON response');
+  }
   
   if (data && data.translations && data.translations[0]) {
     return data.translations[0].text;
@@ -79,6 +125,10 @@ export async function translateWithDeepL(text, apiKey, targetLang = 'ID') {
  * @returns {Promise<{text: string, source: string}>} - Translated text and source
  */
 export async function translate(text, deeplApiKey = null) {
+  if (!text || !text.trim()) {
+    throw new Error('Empty text provided');
+  }
+
   // Try Google first
   try {
     const translated = await translateWithGoogle(text);
