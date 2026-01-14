@@ -1,16 +1,49 @@
 // content/content.js
 // Transcript-based subtitle translation for NeetCode/Vimeo
+// NEW WORKFLOW: Pre-translate all cues before subtitle display
 
-const CACHE_PREFIX = 'neetcode_sub_v2_';
-const DEBOUNCE_MS = 50;
+const CACHE_PREFIX = 'neetcode_sub_v3_';
 
 let isEnabled = true;
-let translationMap = new Map(); // timestamp -> translated text
+let translationMap = new Map(); // text (lowercase) -> translated text
 let subtitleObserver = null;
 let isTranslating = false;
+let translationReady = false;
 
 function log(...args) {
   console.log('[NeetCode Translator]', ...args);
+}
+
+// ============================================
+// CSS Injection for hiding subtitle during translate
+// ============================================
+
+function injectStyles() {
+  if (document.getElementById('neetcode-translator-styles')) return;
+
+  const style = document.createElement('style');
+  style.id = 'neetcode-translator-styles';
+  style.textContent = `
+    /* Hide captions container while translating */
+    .vp-captions[data-nct-translating="true"] {
+      visibility: hidden !important;
+      opacity: 0 !important;
+    }
+    
+    /* Show captions when ready */
+    .vp-captions[data-nct-ready="true"] {
+      visibility: visible !important;
+      opacity: 1 !important;
+      transition: opacity 0.1s ease-in;
+    }
+    
+    /* Hide individual subtitle elements that are being translated */
+    .vp-captions span[data-nct-pending="true"] {
+      visibility: hidden !important;
+    }
+  `;
+  document.head.appendChild(style);
+  log('Styles injected');
 }
 
 // ============================================
@@ -30,7 +63,6 @@ function getCached(text) {
   try {
     return localStorage.getItem(CACHE_PREFIX + hashString(text));
   } catch {
-    // localStorage unavailable in some contexts (e.g., incognito)
     return null;
   }
 }
@@ -39,7 +71,7 @@ function setCache(original, translated) {
   try {
     localStorage.setItem(CACHE_PREFIX + hashString(original), translated);
   } catch {
-    // localStorage unavailable or quota exceeded - silently ignore
+    // silently ignore
   }
 }
 
@@ -47,9 +79,6 @@ function setCache(original, translated) {
 // Translation via Service Worker
 // ============================================
 
-/**
- * Send message to service worker and return response
- */
 function sendMessage(message) {
   return new Promise((resolve, reject) => {
     chrome.runtime.sendMessage(message, (response) => {
@@ -80,9 +109,6 @@ async function translateBatch(texts) {
 // Transcript Extraction & Translation
 // ============================================
 
-/**
- * Extract all transcript cues from Vimeo transcript panel
- */
 function extractTranscriptCues() {
   const cues = document.querySelectorAll('.vp-transcript-cue');
   if (!cues.length) return [];
@@ -104,20 +130,21 @@ function extractTranscriptCues() {
 }
 
 /**
- * Translate all transcript cues and build mapping
+ * Pre-translate all transcript cues and build translation map
+ * This is called BEFORE subtitle observer starts
  */
 async function translateTranscript() {
-  if (isTranslating) return;
+  if (isTranslating) return false;
   isTranslating = true;
 
   const cues = extractTranscriptCues();
   if (cues.length === 0) {
     log('No transcript cues found');
     isTranslating = false;
-    return;
+    return false;
   }
 
-  log(`Found ${cues.length} transcript cues, translating...`);
+  log(`Found ${cues.length} transcript cues, pre-translating...`);
 
   // Check cache first, collect texts to translate
   const textsToTranslate = [];
@@ -136,7 +163,9 @@ async function translateTranscript() {
   if (textsToTranslate.length === 0) {
     log('All cues already cached');
     isTranslating = false;
-    return;
+    translationReady = true;
+    markContainerReady();
+    return true;
   }
 
   log(`Translating ${textsToTranslate.length} uncached cues...`);
@@ -151,6 +180,13 @@ async function translateTranscript() {
     });
 
     log(`Translation complete! Map has ${translationMap.size} entries`);
+    translationReady = true;
+    markContainerReady();
+
+    // Process any pending subtitles that appeared during translation
+    processPendingSubtitles();
+
+    return true;
   } catch (error) {
     log('Batch translation failed:', error.message);
 
@@ -165,18 +201,37 @@ async function translateTranscript() {
         log('Individual translation failed:', e.message);
       }
     }
+
+    translationReady = true;
+    markContainerReady();
+    processPendingSubtitles();
   }
 
   isTranslating = false;
+  return true;
+}
+
+function markContainerReady() {
+  const container = document.querySelector('.vp-captions');
+  if (container) {
+    delete container.dataset.nctTranslating;
+    container.dataset.nctReady = 'true';
+    log('Subtitle container marked as ready');
+  }
+}
+
+function processPendingSubtitles() {
+  const pending = document.querySelectorAll('[data-nct-pending="true"]');
+  pending.forEach(element => {
+    delete element.dataset.nctPending;
+    processSubtitle(element);
+  });
 }
 
 // ============================================
-// Subtitle Replacement
+// Subtitle Replacement (Synchronous when possible)
 // ============================================
 
-/**
- * Find matching translation for subtitle text
- */
 function findTranslation(text) {
   const normalized = text.toLowerCase().trim();
 
@@ -196,72 +251,77 @@ function findTranslation(text) {
 }
 
 /**
- * Process subtitle element
+ * Process subtitle element - SYNCHRONOUS when translation is ready
  */
-async function processSubtitle(element) {
+function processSubtitle(element) {
   const text = element.textContent?.trim();
   if (!text || text.length < 2) return;
 
   // Skip if already translated
-  if (element.dataset.translated === 'true') return;
+  if (element.dataset.nctTranslated === 'true') return;
 
-  // Check translation map
+  // If translation not ready yet, mark as pending and hide
+  if (!translationReady) {
+    element.dataset.nctPending = 'true';
+    return;
+  }
+
+  // SYNCHRONOUS lookup - all translations should be in map/cache
   let translation = findTranslation(text);
 
+  if (!translation) {
+    translation = getCached(text);
+  }
+
   if (translation) {
+    // Direct replacement - no async, no flicker
     element.textContent = translation;
-    element.dataset.translated = 'true';
+    element.dataset.nctTranslated = 'true';
     return;
   }
 
-  // Check cache
-  const cached = getCached(text);
-  if (cached) {
-    element.textContent = cached;
-    element.dataset.translated = 'true';
-    return;
-  }
-
-  // Fallback: translate on the fly (hide while translating)
-  const originalVisibility = element.style.visibility;
-  element.style.visibility = 'hidden';
-
-  try {
-    translation = await translateText(text);
-    setCache(text, translation);
-    translationMap.set(text.toLowerCase(), translation);
-    element.textContent = translation;
-    element.dataset.translated = 'true';
-  } catch (error) {
-    log('Subtitle translation failed:', error.message);
-  } finally {
-    element.style.visibility = originalVisibility || 'visible';
-  }
+  // Edge case: text not in translation map (new/different subtitle)
+  // Hide and translate async
+  element.dataset.nctPending = 'true';
+  translateAndReplace(element, text);
 }
 
-let debounceTimer = null;
+async function translateAndReplace(element, originalText) {
+  try {
+    const translation = await translateText(originalText);
+    setCache(originalText, translation);
+    translationMap.set(originalText.toLowerCase(), translation);
 
-function handleSubtitleChange(element) {
-  if (!isEnabled) return;
-
-  clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    processSubtitle(element);
-  }, DEBOUNCE_MS);
+    // Only update if element still has same text
+    if (element.textContent?.trim() === originalText) {
+      element.textContent = translation;
+    }
+    element.dataset.nctTranslated = 'true';
+  } catch (error) {
+    log('Async translation failed:', error.message);
+    // Show original text as fallback
+    element.dataset.nctTranslated = 'true';
+  } finally {
+    delete element.dataset.nctPending;
+  }
 }
 
 // ============================================
 // Observers
 // ============================================
 
-/**
- * Observe subtitle container for changes
- */
 function observeSubtitles() {
   const container = document.querySelector('.vp-captions');
   if (!container) {
-    setTimeout(observeSubtitles, 1000);
+    setTimeout(observeSubtitles, 500);
     return;
+  }
+
+  // If translation not ready, mark container as translating
+  if (!translationReady) {
+    container.dataset.nctTranslating = 'true';
+  } else {
+    container.dataset.nctReady = 'true';
   }
 
   log('Observing subtitle container');
@@ -269,13 +329,18 @@ function observeSubtitles() {
   subtitleObserver = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       if (mutation.type === 'characterData') {
-        handleSubtitleChange(mutation.target.parentElement);
+        const element = mutation.target.parentElement;
+        if (element) {
+          // Reset translated flag when content changes
+          delete element.dataset.nctTranslated;
+          processSubtitle(element);
+        }
       } else if (mutation.type === 'childList') {
         mutation.addedNodes.forEach(node => {
           if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.TEXT_NODE) {
             const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
             if (element?.textContent?.trim()) {
-              handleSubtitleChange(element);
+              processSubtitle(element);
             }
           }
         });
@@ -288,33 +353,76 @@ function observeSubtitles() {
     subtree: true,
     characterData: true
   });
+
+  // Process any existing subtitles
+  const existingSpans = container.querySelectorAll('span');
+  existingSpans.forEach(span => {
+    if (span.textContent?.trim()) {
+      processSubtitle(span);
+    }
+  });
 }
 
 /**
- * Wait for transcript panel and extract translations
+ * Wait for transcript panel and pre-translate
+ * Returns a promise that resolves when translation is complete
  */
-function waitForTranscript() {
-  const MAX_ATTEMPTS = 30;
-  let attempts = 0;
+function waitForTranscriptAndTranslate() {
+  return new Promise((resolve) => {
+    const MAX_ATTEMPTS = 30;
+    let attempts = 0;
 
-  function checkForTranscript() {
-    const cues = document.querySelectorAll('.vp-transcript-cue');
+    function checkForTranscript() {
+      const cues = document.querySelectorAll('.vp-transcript-cue');
 
-    if (cues.length > 0) {
-      log('Transcript panel detected');
-      translateTranscript();
-      return;
+      if (cues.length > 0) {
+        log('Transcript panel detected, starting pre-translation...');
+        translateTranscript().then(() => {
+          resolve(true);
+        });
+        return;
+      }
+
+      attempts++;
+      if (attempts < MAX_ATTEMPTS) {
+        setTimeout(checkForTranscript, 1000);
+      } else {
+        log('Transcript panel not found, will use on-the-fly translation');
+        // Mark as ready anyway so subtitles aren't hidden forever
+        translationReady = true;
+        markContainerReady();
+        resolve(false);
+      }
     }
 
-    attempts++;
-    if (attempts < MAX_ATTEMPTS) {
-      setTimeout(checkForTranscript, 1000);
-    } else {
-      log('Transcript panel not found, using on-the-fly translation');
-    }
+    checkForTranscript();
+  });
+}
+
+/**
+ * Observe video to trigger pre-translation on play
+ */
+function observeVideoPlayback() {
+  const video = document.querySelector('video');
+  if (!video) {
+    setTimeout(observeVideoPlayback, 500);
+    return;
   }
 
-  checkForTranscript();
+  log('Video element found');
+
+  // Trigger translation when video plays (if not already done)
+  video.addEventListener('play', () => {
+    if (translationMap.size === 0 && !isTranslating) {
+      log('Video playing, triggering pre-translation...');
+      translateTranscript();
+    }
+  }, { once: true });
+
+  // If video is already playing
+  if (!video.paused && translationMap.size === 0 && !isTranslating) {
+    translateTranscript();
+  }
 }
 
 // ============================================
@@ -345,7 +453,7 @@ async function init() {
 
   if (!isVimeoPlayer) return;
 
-  log('Initializing on Vimeo player');
+  log('Initializing on Vimeo player (v3 - pre-translate workflow)');
 
   isEnabled = await checkEnabled();
 
@@ -354,15 +462,22 @@ async function init() {
     return;
   }
 
-  // Wait for transcript and start translation
-  waitForTranscript();
+  // Inject CSS for hiding subtitles during translation
+  injectStyles();
 
-  // Start observing subtitles
+  // Start observing video playback
+  observeVideoPlayback();
+
+  // Start observing subtitles (will hide them if translation not ready)
   if (document.readyState === 'complete') {
     observeSubtitles();
   } else {
     window.addEventListener('load', observeSubtitles);
   }
+
+  // Wait for transcript and pre-translate ALL cues
+  // This runs in parallel with subtitle observer
+  waitForTranscriptAndTranslate();
 }
 
 // Start
