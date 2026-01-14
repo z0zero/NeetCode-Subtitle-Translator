@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NeetCode Subtitle Translator</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>🎯 NeetCode Translator</h1>
+      <p class="subtitle">Subtitle EN → ID</p>
+    </header>
+
+    <section class="toggle-section">
+      <label class="toggle-label">
+        <span>Enable Translation</span>
+        <div class="toggle-switch">
+          <input type="checkbox" id="enableToggle" checked>
+          <span class="slider"></span>
+        </div>
+      </label>
+    </section>
+
+    <section class="api-section">
+      <h2>DeepL API Key (Optional)</h2>
+      <p class="hint">Used as fallback when Google Translate fails</p>
+      <div class="input-group">
+        <input 
+          type="password" 
+          id="deeplApiKey" 
+          placeholder="Enter your DeepL API key"
+        >
+        <button id="toggleVisibility" class="icon-btn" title="Show/Hide">
+          👁️
+        </button>
+      </div>
+      <button id="saveApiKey" class="save-btn">Save Key</button>
+      <p id="saveStatus" class="status"></p>
+    </section>
+
+    <details class="help-section">
+      <summary>📖 How to get DeepL API Key</summary>
+      <ol>
+        <li>Go to <a href="https://www.deepl.com/pro-api" target="_blank">deepl.com/pro-api</a></li>
+        <li>Sign up for free account (DeepL API Free)</li>
+        <li>Go to Account → API Keys</li>
+        <li>Copy your API key and paste above</li>
+      </ol>
+      <p class="note">Free tier: 500,000 characters/month</p>
+    </details>
+
+    <footer>
+      <p>Made for NeetCode learners 🇮🇩</p>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
