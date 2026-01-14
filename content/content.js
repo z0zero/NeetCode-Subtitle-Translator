@@ -1,7 +1,7 @@
 // content/content.js
 // Runs on player.vimeo.com - extracts transcript and translates subtitles
 
-const CACHE_PREFIX = 'neetcode_sub_v5_';
+const CACHE_PREFIX = 'neetcode_sub_v1_';
 
 let isEnabled = true;
 let translationMap = new Map();
@@ -149,9 +149,7 @@ async function translateTranscriptCues(cues) {
     });
 
     log(`Translation complete! Map has ${translationMap.size} entries`);
-    translationReady = true;
-    markContainerReady();
-    processPendingSubtitles();
+    markTranslationComplete();
     return true;
   } catch (error) {
     log('Batch translation failed:', error.message);
@@ -167,9 +165,7 @@ async function translateTranscriptCues(cues) {
       }
     }
 
-    translationReady = true;
-    markContainerReady();
-    processPendingSubtitles();
+    markTranslationComplete();
   }
 
   isTranslating = false;
@@ -183,6 +179,12 @@ function markContainerReady() {
     container.dataset.nctReady = 'true';
     log('Subtitle container marked as ready');
   }
+}
+
+function markTranslationComplete() {
+  translationReady = true;
+  markContainerReady();
+  processPendingSubtitles();
 }
 
 function processPendingSubtitles() {
@@ -220,11 +222,7 @@ function processSubtitle(element) {
     return;
   }
 
-  let translation = findTranslation(text);
-
-  if (!translation) {
-    translation = getCached(text);
-  }
+  const translation = findTranslation(text) || getCached(text);
 
   if (translation) {
     element.textContent = translation;
@@ -353,7 +351,7 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
 async function init() {
   if (window.location.hostname !== 'player.vimeo.com') return;
 
-  log('Initializing on Vimeo player (v5 - direct transcript extraction)');
+  log('Initializing on Vimeo player (direct transcript extraction)');
 
   isEnabled = await checkEnabled();
 
