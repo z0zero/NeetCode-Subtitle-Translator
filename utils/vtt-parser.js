@@ -6,7 +6,7 @@
  * @returns {{ header: string, cues: Array<{id: string, timestamp: string, text: string}> }}
  */
 export function parseVTT(content) {
-  const lines = content.trim().split('\n');
+  const lines = content.trim().replace(/\r\n/g, '\n').split('\n');
   const cues = [];
   let header = '';
   let i = 0;
@@ -56,9 +56,9 @@ export function parseVTT(content) {
     }
 
     if (timestamp && text.length > 0) {
-      cues.push({
+cues.push({
         id: cueId,
-        timestamp: timestamp,
+        timestamp,
         text: text.join('\n')
       });
     }
@@ -74,9 +74,8 @@ export function parseVTT(content) {
  */
 function isTimestamp(line) {
   if (!line) return false;
-  // Match patterns like "00:00:00.000 --> 00:00:05.000" or "00:00.000 --> 00:05.000"
-  return /^\d{2}:\d{2}[:.]\d{3}\s*-->\s*\d{2}:\d{2}[:.]\d{3}/.test(line.trim()) ||
-         /^\d{2}:\d{2}:\d{2}[:.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[:.]\d{3}/.test(line.trim());
+  // Match "HH:MM:SS.mmm --> ..." or "MM:SS.mmm --> ..."
+  return /^\d{2}:\d{2}(?::\d{2})?[:.]\d{3}\s*-->\s*\d{2}:\d{2}(?::\d{2})?[:.]\d{3}/.test(line.trim());
 }
 
 /**

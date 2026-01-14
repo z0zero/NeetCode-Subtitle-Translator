@@ -165,46 +165,32 @@ export async function translateBatch(texts, deeplApiKey = null) {
     return { texts: [], source: 'none' };
   }
 
-  // Filter out empty texts but remember their positions
-  const indexMap = [];
-  const validTexts = [];
+  // Build mapping of original index -> valid text
+  const validEntries = texts
+    .map((text, index) => ({ index, text: text?.trim() }))
+    .filter(entry => entry.text);
 
-  texts.forEach((text, i) => {
-    if (text && text.trim()) {
-      indexMap.push(i);
-      validTexts.push(text.trim());
-    }
-  });
-
-  if (validTexts.length === 0) {
-    return { texts: texts, source: 'none' };
+  if (validEntries.length === 0) {
+    return { texts, source: 'none' };
   }
 
-  // Join all texts with separator
-  const combined = validTexts.join(BATCH_SEPARATOR);
+  const combined = validEntries.map(e => e.text).join(BATCH_SEPARATOR);
 
   try {
-    // Translate combined text
     const result = await translate(combined, deeplApiKey);
-
-    // Split back into individual translations
     const translatedParts = result.text.split(/\|\|\|NEETCODE_SEP\|\|\|/i);
+    const resultTexts = [...texts];
 
-    // Map translations back to original positions
-    const resultTexts = [...texts]; // Copy original
-
-    for (let i = 0; i < indexMap.length; i++) {
-      const originalIndex = indexMap[i];
+    validEntries.forEach((entry, i) => {
       const translated = translatedParts[i]?.trim();
       if (translated) {
-        resultTexts[originalIndex] = translated;
+        resultTexts[entry.index] = translated;
       }
-    }
+    });
 
     return { texts: resultTexts, source: result.source };
   } catch (error) {
     console.warn('[NeetCode Translator] Batch translation failed:', error.message);
-    // Return original texts on failure
-    return { texts: texts, source: 'error' };
+    return { texts, source: 'error' };
   }
 }

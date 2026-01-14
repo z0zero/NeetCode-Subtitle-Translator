@@ -2,30 +2,30 @@
 
 import { translate, translateBatch } from '../utils/translator.js';
 
-/**
- * Handle messages from content script
- */
+const messageHandlers = {
+  TRANSLATE: async (msg) => {
+    const result = await handleTranslate(msg.text);
+    return { success: true, ...result };
+  },
+  TRANSLATE_BATCH: async (msg) => {
+    const texts = await handleTranslateBatch(msg.texts);
+    return { success: true, texts };
+  },
+  GET_SETTINGS: async () => {
+    const settings = await getSettings();
+    return { success: true, settings };
+  }
+};
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === 'TRANSLATE') {
-    handleTranslate(message.text)
-      .then(result => sendResponse({ success: true, ...result }))
-      .catch(error => sendResponse({ success: false, error: error.message }));
-    return true;
-  }
+  const handler = messageHandlers[message.type];
+  if (!handler) return;
 
-  if (message.type === 'TRANSLATE_BATCH') {
-    handleTranslateBatch(message.texts)
-      .then(result => sendResponse({ success: true, texts: result }))
-      .catch(error => sendResponse({ success: false, error: error.message }));
-    return true;
-  }
+  handler(message)
+    .then(sendResponse)
+    .catch(error => sendResponse({ success: false, error: error.message }));
 
-  if (message.type === 'GET_SETTINGS') {
-    getSettings()
-      .then(settings => sendResponse({ success: true, settings }))
-      .catch(error => sendResponse({ success: false, error: error.message }));
-    return true;
-  }
+  return true;
 });
 
 /**
@@ -57,17 +57,10 @@ async function handleTranslateBatch(texts) {
   return result.texts;
 }
 
-/**
- * Get extension settings from chrome.storage
- */
 async function getSettings() {
-  return new Promise((resolve) => {
-    chrome.storage.sync.get({
-      enabled: true,
-      deeplApiKey: ''
-    }, (result) => {
-      resolve(result);
-    });
+  return chrome.storage.sync.get({
+    enabled: true,
+    deeplApiKey: ''
   });
 }
 

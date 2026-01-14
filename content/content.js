@@ -7,7 +7,6 @@ const DEBOUNCE_MS = 50;
 let isEnabled = true;
 let translationMap = new Map(); // timestamp -> translated text
 let subtitleObserver = null;
-let transcriptObserver = null;
 let isTranslating = false;
 
 function log(...args) {
@@ -30,55 +29,51 @@ function hashString(str) {
 function getCached(text) {
   try {
     return localStorage.getItem(CACHE_PREFIX + hashString(text));
-  } catch { return null; }
+  } catch {
+    // localStorage unavailable in some contexts (e.g., incognito)
+    return null;
+  }
 }
 
 function setCache(original, translated) {
   try {
     localStorage.setItem(CACHE_PREFIX + hashString(original), translated);
-  } catch { }
+  } catch {
+    // localStorage unavailable or quota exceeded - silently ignore
+  }
 }
 
 // ============================================
 // Translation via Service Worker
 // ============================================
 
-async function translateText(text) {
+/**
+ * Send message to service worker and return response
+ */
+function sendMessage(message) {
   return new Promise((resolve, reject) => {
-    chrome.runtime.sendMessage(
-      { type: 'TRANSLATE', text },
-      (response) => {
-        if (chrome.runtime.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
-          return;
-        }
-        if (response?.success) {
-          resolve(response.text);
-        } else {
-          reject(new Error(response?.error || 'Translation failed'));
-        }
+    chrome.runtime.sendMessage(message, (response) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
       }
-    );
+      if (response?.success) {
+        resolve(response);
+      } else {
+        reject(new Error(response?.error || 'Request failed'));
+      }
+    });
   });
 }
 
+async function translateText(text) {
+  const response = await sendMessage({ type: 'TRANSLATE', text });
+  return response.text;
+}
+
 async function translateBatch(texts) {
-  return new Promise((resolve, reject) => {
-    chrome.runtime.sendMessage(
-      { type: 'TRANSLATE_BATCH', texts },
-      (response) => {
-        if (chrome.runtime.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
-          return;
-        }
-        if (response?.success) {
-          resolve(response.texts);
-        } else {
-          reject(new Error(response?.error || 'Batch translation failed'));
-        }
-      }
-    );
-  });
+  const response = await sendMessage({ type: 'TRANSLATE_BATCH', texts });
+  return response.texts;
 }
 
 // ============================================
@@ -299,44 +294,27 @@ function observeSubtitles() {
  * Wait for transcript panel and extract translations
  */
 function waitForTranscript() {
-  const cues = document.querySelectorAll('.vp-transcript-cue');
-
-  if (cues.length > 0) {
-    log('Transcript panel detected');
-    translateTranscript();
-    return;
-  }
-
-  // Observe for transcript panel appearance
-  transcriptObserver = new MutationObserver((mutations, obs) => {
-    const cues = document.querySelectorAll('.vp-transcript-cue');
-    if (cues.length > 0) {
-      obs.disconnect();
-      log('Transcript panel appeared');
-      translateTranscript();
-    }
-  });
-
-  transcriptObserver.observe(document.body, {
-    childList: true,
-    subtree: true
-  });
-
-  // Also poll periodically
+  const MAX_ATTEMPTS = 30;
   let attempts = 0;
-  const poll = setInterval(() => {
+
+  function checkForTranscript() {
     const cues = document.querySelectorAll('.vp-transcript-cue');
+
     if (cues.length > 0) {
-      clearInterval(poll);
-      transcriptObserver?.disconnect();
+      log('Transcript panel detected');
       translateTranscript();
+      return;
     }
+
     attempts++;
-    if (attempts > 30) { // Stop after 30 seconds
-      clearInterval(poll);
+    if (attempts < MAX_ATTEMPTS) {
+      setTimeout(checkForTranscript, 1000);
+    } else {
       log('Transcript panel not found, using on-the-fly translation');
     }
-  }, 1000);
+  }
+
+  checkForTranscript();
 }
 
 // ============================================
