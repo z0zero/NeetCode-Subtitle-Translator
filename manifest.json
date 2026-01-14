@@ -28,7 +28,6 @@
   "content_scripts": [
     {
       "matches": [
-        "https://neetcode.io/*",
         "https://player.vimeo.com/*"
       ],
       "js": [

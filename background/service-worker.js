@@ -1,6 +1,10 @@
 // background/service-worker.js
+// Handles translation, settings, and transcript relay between neetcode.io and Vimeo iframe
 
 import { translate, translateBatch } from '../utils/translator.js';
+
+let storedTranscript = null;
+let storedTranscriptUrl = '';
 
 const messageHandlers = {
   TRANSLATE: async (msg) => {
@@ -14,6 +18,19 @@ const messageHandlers = {
   GET_SETTINGS: async () => {
     const settings = await getSettings();
     return { success: true, settings };
+  },
+  STORE_TRANSCRIPT: async (msg) => {
+    storedTranscript = msg.cues;
+    storedTranscriptUrl = msg.url;
+    console.log(`[NeetCode Translator] Stored ${msg.cues.length} transcript cues from ${msg.url}`);
+    return { success: true };
+  },
+  GET_TRANSCRIPT: async () => {
+    return { 
+      success: true, 
+      cues: storedTranscript,
+      url: storedTranscriptUrl
+    };
   }
 };
 
