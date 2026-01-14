@@ -7,6 +7,19 @@ let isEnabled = true;
 let debounceTimer = null;
 let observer = null;
 let currentSubtitleElement = null;
+let retryCount = 0;
+const MAX_RETRIES = 10;
+
+/**
+ * Cleanup observer and timers
+ */
+function cleanup() {
+  if (observer) {
+    observer.disconnect();
+    observer = null;
+  }
+  clearTimeout(debounceTimer);
+}
 
 /**
  * Simple hash function for cache keys
@@ -137,6 +150,11 @@ function setupObserver() {
   const container = findSubtitleContainer();
   
   if (!container) {
+    if (retryCount >= MAX_RETRIES) {
+      console.warn('[NeetCode Translator] Subtitle container not found after max retries');
+      return;
+    }
+    retryCount++;
     setTimeout(setupObserver, 1000);
     return;
   }
@@ -192,8 +210,17 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
   if (namespace === 'sync' && changes.enabled) {
     isEnabled = changes.enabled.newValue;
     console.log('[NeetCode Translator] Enabled:', isEnabled);
+    
+    if (!isEnabled) {
+      cleanup();
+    } else if (!observer) {
+      retryCount = 0;
+      setupObserver();
+    }
   }
 });
+
+window.addEventListener('beforeunload', cleanup);
 
 /**
  * Initialize content script
