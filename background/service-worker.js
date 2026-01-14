@@ -1,6 +1,6 @@
 // background/service-worker.js
 
-import { translate } from '../utils/translator.js';
+import { translate, translateBatch } from '../utils/translator.js';
 
 /**
  * Handle messages from content script
@@ -10,31 +10,51 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     handleTranslate(message.text)
       .then(result => sendResponse({ success: true, ...result }))
       .catch(error => sendResponse({ success: false, error: error.message }));
-    
-    // Return true to indicate async response
     return true;
   }
-  
+
+  if (message.type === 'TRANSLATE_BATCH') {
+    handleTranslateBatch(message.texts)
+      .then(result => sendResponse({ success: true, texts: result }))
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+
   if (message.type === 'GET_SETTINGS') {
     getSettings()
       .then(settings => sendResponse({ success: true, settings }))
       .catch(error => sendResponse({ success: false, error: error.message }));
-    
     return true;
   }
 });
 
 /**
- * Translate text using configured services
+ * Translate single text
  */
 async function handleTranslate(text) {
   const settings = await getSettings();
-  
   if (!settings.enabled) {
     throw new Error('Translation disabled');
   }
-  
   return translate(text, settings.deeplApiKey || null);
+}
+
+/**
+ * Translate batch of texts (for transcript)
+ */
+async function handleTranslateBatch(texts) {
+  const settings = await getSettings();
+  if (!settings.enabled) {
+    throw new Error('Translation disabled');
+  }
+
+  console.log(`[NeetCode Translator] Batch translating ${texts.length} texts...`);
+
+  const result = await translateBatch(texts, settings.deeplApiKey || null);
+
+  console.log(`[NeetCode Translator] Batch translation complete via ${result.source}`);
+
+  return result.texts;
 }
 
 /**
@@ -51,5 +71,4 @@ async function getSettings() {
   });
 }
 
-// Log when service worker starts
 console.log('[NeetCode Translator] Service worker started');

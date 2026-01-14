@@ -46,7 +46,7 @@ export async function translateWithGoogle(text, targetLang = 'id') {
   });
 
   const response = await fetchWithTimeout(`${GOOGLE_TRANSLATE_URL}?${params}`);
-  
+
   if (!response.ok) {
     throw new Error(`Google Translate failed: ${response.status}`);
   }
@@ -57,12 +57,12 @@ export async function translateWithGoogle(text, targetLang = 'id') {
   } catch (e) {
     throw new Error('Invalid JSON response');
   }
-  
+
   // Response format: [[["translated text","original text",null,null,10]],null,"en",...]
   if (data && data[0] && Array.isArray(data[0])) {
     return data[0].map(item => item[0]).join('');
   }
-  
+
   throw new Error('Invalid Google Translate response format');
 }
 
@@ -110,11 +110,11 @@ export async function translateWithDeepL(text, apiKey, targetLang = 'ID') {
   } catch (e) {
     throw new Error('Invalid JSON response');
   }
-  
+
   if (data && data.translations && data.translations[0]) {
     return data.translations[0].text;
   }
-  
+
   throw new Error('Invalid DeepL response format');
 }
 
@@ -135,7 +135,7 @@ export async function translate(text, deeplApiKey = null) {
     return { text: translated, source: 'google' };
   } catch (googleError) {
     console.warn('[NeetCode Translator] Google failed:', googleError.message);
-    
+
     // Fallback to DeepL if API key is available
     if (deeplApiKey) {
       try {
@@ -146,7 +146,65 @@ export async function translate(text, deeplApiKey = null) {
         throw new Error('All translation services failed');
       }
     }
-    
+
     throw googleError;
+  }
+}
+
+// Separator used for batch translation - unique enough to not appear in subtitles
+const BATCH_SEPARATOR = '\n|||NEETCODE_SEP|||\n';
+
+/**
+ * Translate multiple texts in a single API call (more efficient for VTT)
+ * @param {string[]} texts - Array of texts to translate
+ * @param {string|null} deeplApiKey - Optional DeepL API key
+ * @returns {Promise<{texts: string[], source: string}>} - Translated texts and source
+ */
+export async function translateBatch(texts, deeplApiKey = null) {
+  if (!texts || texts.length === 0) {
+    return { texts: [], source: 'none' };
+  }
+
+  // Filter out empty texts but remember their positions
+  const indexMap = [];
+  const validTexts = [];
+
+  texts.forEach((text, i) => {
+    if (text && text.trim()) {
+      indexMap.push(i);
+      validTexts.push(text.trim());
+    }
+  });
+
+  if (validTexts.length === 0) {
+    return { texts: texts, source: 'none' };
+  }
+
+  // Join all texts with separator
+  const combined = validTexts.join(BATCH_SEPARATOR);
+
+  try {
+    // Translate combined text
+    const result = await translate(combined, deeplApiKey);
+
+    // Split back into individual translations
+    const translatedParts = result.text.split(/\|\|\|NEETCODE_SEP\|\|\|/i);
+
+    // Map translations back to original positions
+    const resultTexts = [...texts]; // Copy original
+
+    for (let i = 0; i < indexMap.length; i++) {
+      const originalIndex = indexMap[i];
+      const translated = translatedParts[i]?.trim();
+      if (translated) {
+        resultTexts[originalIndex] = translated;
+      }
+    }
+
+    return { texts: resultTexts, source: result.source };
+  } catch (error) {
+    console.warn('[NeetCode Translator] Batch translation failed:', error.message);
+    // Return original texts on failure
+    return { texts: texts, source: 'error' };
   }
 }

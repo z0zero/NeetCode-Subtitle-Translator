@@ -3,7 +3,10 @@
   "name": "NeetCode Subtitle Translator",
   "version": "1.0.0",
   "description": "Translate NeetCode video subtitles from English to Indonesian",
-  "permissions": ["storage", "activeTab"],
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
   "host_permissions": [
     "https://neetcode.io/*",
     "https://player.vimeo.com/*",
@@ -24,8 +27,13 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://neetcode.io/*", "https://player.vimeo.com/*"],
-      "js": ["content/content.js"],
+      "matches": [
+        "https://neetcode.io/*",
+        "https://player.vimeo.com/*"
+      ],
+      "js": [
+        "content/content.js"
+      ],
       "all_frames": true,
       "run_at": "document_idle"
     }

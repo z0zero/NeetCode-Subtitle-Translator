@@ -1,64 +1,48 @@
 // content/content.js
+// Transcript-based subtitle translation for NeetCode/Vimeo
 
-const DEBOUNCE_MS = 150;
-const CACHE_PREFIX = 'neetcode_sub_v1_';
+const CACHE_PREFIX = 'neetcode_sub_v2_';
+const DEBOUNCE_MS = 50;
 
 let isEnabled = true;
-let debounceTimer = null;
-let observer = null;
-let currentSubtitleElement = null;
-let retryCount = 0;
-const MAX_RETRIES = 10;
+let translationMap = new Map(); // timestamp -> translated text
+let subtitleObserver = null;
+let transcriptObserver = null;
+let isTranslating = false;
 
-/**
- * Cleanup observer and timers
- */
-function cleanup() {
-  if (observer) {
-    observer.disconnect();
-    observer = null;
-  }
-  clearTimeout(debounceTimer);
+function log(...args) {
+  console.log('[NeetCode Translator]', ...args);
 }
 
-/**
- * Simple hash function for cache keys
- */
+// ============================================
+// Cache helpers
+// ============================================
+
 function hashString(str) {
   let hash = 0;
   for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
+    hash = ((hash << 5) - hash) + str.charCodeAt(i);
     hash = hash & hash;
   }
   return Math.abs(hash).toString(36);
 }
 
-/**
- * Get cached translation
- */
 function getCached(text) {
   try {
     return localStorage.getItem(CACHE_PREFIX + hashString(text));
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
-/**
- * Save to cache
- */
 function setCache(original, translated) {
   try {
     localStorage.setItem(CACHE_PREFIX + hashString(original), translated);
-  } catch {
-    // Ignore cache errors
-  }
+  } catch { }
 }
 
-/**
- * Send translation request to background service
- */
+// ============================================
+// Translation via Service Worker
+// ============================================
+
 async function translateText(text) {
   return new Promise((resolve, reject) => {
     chrome.runtime.sendMessage(
@@ -68,7 +52,7 @@ async function translateText(text) {
           reject(new Error(chrome.runtime.lastError.message));
           return;
         }
-        if (response && response.success) {
+        if (response?.success) {
           resolve(response.text);
         } else {
           reject(new Error(response?.error || 'Translation failed'));
@@ -78,90 +62,216 @@ async function translateText(text) {
   });
 }
 
+async function translateBatch(texts) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage(
+      { type: 'TRANSLATE_BATCH', texts },
+      (response) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+          return;
+        }
+        if (response?.success) {
+          resolve(response.texts);
+        } else {
+          reject(new Error(response?.error || 'Batch translation failed'));
+        }
+      }
+    );
+  });
+}
+
+// ============================================
+// Transcript Extraction & Translation
+// ============================================
+
 /**
- * Process subtitle text
+ * Extract all transcript cues from Vimeo transcript panel
  */
-async function processSubtitle(element) {
-  const originalText = element.textContent.trim();
-  
-  if (!originalText || originalText.length < 2) {
-    return;
-  }
+function extractTranscriptCues() {
+  const cues = document.querySelectorAll('.vp-transcript-cue');
+  if (!cues.length) return [];
 
-  // Check cache first
-  const cached = getCached(originalText);
-  if (cached) {
-    element.textContent = cached;
-    return;
-  }
+  const result = [];
+  cues.forEach(cue => {
+    const timeEl = cue.querySelector('.vp-transcript-cue-at');
+    const textEl = cue.querySelector('.vp-transcript-cue-text');
 
-  // Translate
-  try {
-    const translated = await translateText(originalText);
-    setCache(originalText, translated);
-    
-    // Only update if element still has same text (avoid race conditions)
-    if (element.textContent.trim() === originalText) {
-      element.textContent = translated;
+    if (timeEl && textEl) {
+      result.push({
+        timestamp: timeEl.textContent.trim(),
+        text: textEl.textContent.trim()
+      });
     }
-  } catch (error) {
-    console.warn('[NeetCode Translator] Translation error:', error.message);
-  }
+  });
+
+  return result;
 }
 
 /**
- * Handle subtitle mutation with debounce
+ * Translate all transcript cues and build mapping
  */
+async function translateTranscript() {
+  if (isTranslating) return;
+  isTranslating = true;
+
+  const cues = extractTranscriptCues();
+  if (cues.length === 0) {
+    log('No transcript cues found');
+    isTranslating = false;
+    return;
+  }
+
+  log(`Found ${cues.length} transcript cues, translating...`);
+
+  // Check cache first, collect texts to translate
+  const textsToTranslate = [];
+  const cueIndices = [];
+
+  cues.forEach((cue, i) => {
+    const cached = getCached(cue.text);
+    if (cached) {
+      translationMap.set(cue.text.toLowerCase(), cached);
+    } else {
+      textsToTranslate.push(cue.text);
+      cueIndices.push(i);
+    }
+  });
+
+  if (textsToTranslate.length === 0) {
+    log('All cues already cached');
+    isTranslating = false;
+    return;
+  }
+
+  log(`Translating ${textsToTranslate.length} uncached cues...`);
+
+  try {
+    const translated = await translateBatch(textsToTranslate);
+
+    translated.forEach((translatedText, i) => {
+      const originalCue = cues[cueIndices[i]];
+      setCache(originalCue.text, translatedText);
+      translationMap.set(originalCue.text.toLowerCase(), translatedText);
+    });
+
+    log(`Translation complete! Map has ${translationMap.size} entries`);
+  } catch (error) {
+    log('Batch translation failed:', error.message);
+
+    // Fallback: translate one by one
+    for (let i = 0; i < textsToTranslate.length; i++) {
+      try {
+        const translated = await translateText(textsToTranslate[i]);
+        const originalCue = cues[cueIndices[i]];
+        setCache(originalCue.text, translated);
+        translationMap.set(originalCue.text.toLowerCase(), translated);
+      } catch (e) {
+        log('Individual translation failed:', e.message);
+      }
+    }
+  }
+
+  isTranslating = false;
+}
+
+// ============================================
+// Subtitle Replacement
+// ============================================
+
+/**
+ * Find matching translation for subtitle text
+ */
+function findTranslation(text) {
+  const normalized = text.toLowerCase().trim();
+
+  // Exact match
+  if (translationMap.has(normalized)) {
+    return translationMap.get(normalized);
+  }
+
+  // Partial match - subtitle might be subset of transcript
+  for (const [key, value] of translationMap.entries()) {
+    if (key.includes(normalized) || normalized.includes(key)) {
+      return value;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Process subtitle element
+ */
+async function processSubtitle(element) {
+  const text = element.textContent?.trim();
+  if (!text || text.length < 2) return;
+
+  // Skip if already translated
+  if (element.dataset.translated === 'true') return;
+
+  // Check translation map
+  let translation = findTranslation(text);
+
+  if (translation) {
+    element.textContent = translation;
+    element.dataset.translated = 'true';
+    return;
+  }
+
+  // Check cache
+  const cached = getCached(text);
+  if (cached) {
+    element.textContent = cached;
+    element.dataset.translated = 'true';
+    return;
+  }
+
+  // Fallback: translate on the fly (hide while translating)
+  const originalVisibility = element.style.visibility;
+  element.style.visibility = 'hidden';
+
+  try {
+    translation = await translateText(text);
+    setCache(text, translation);
+    translationMap.set(text.toLowerCase(), translation);
+    element.textContent = translation;
+    element.dataset.translated = 'true';
+  } catch (error) {
+    log('Subtitle translation failed:', error.message);
+  } finally {
+    element.style.visibility = originalVisibility || 'visible';
+  }
+}
+
+let debounceTimer = null;
+
 function handleSubtitleChange(element) {
   if (!isEnabled) return;
-  
+
   clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
     processSubtitle(element);
   }, DEBOUNCE_MS);
 }
 
-/**
- * Find Vimeo subtitle container
- */
-function findSubtitleContainer() {
-  const selectors = [
-    '.vp-captions',
-    '[class*="captions"]',
-    '[class*="subtitle"]',
-    '.captions-text',
-    '[data-testid="captions"]'
-  ];
-  
-  for (const selector of selectors) {
-    const element = document.querySelector(selector);
-    if (element) {
-      return element;
-    }
-  }
-  
-  return null;
-}
+// ============================================
+// Observers
+// ============================================
 
 /**
- * Setup MutationObserver on subtitle container
+ * Observe subtitle container for changes
  */
-function setupObserver() {
-  const container = findSubtitleContainer();
-  
+function observeSubtitles() {
+  const container = document.querySelector('.vp-captions');
   if (!container) {
-    if (retryCount >= MAX_RETRIES) {
-      console.warn('[NeetCode Translator] Subtitle container not found after max retries');
-      return;
-    }
-    retryCount++;
-    setTimeout(setupObserver, 1000);
+    setTimeout(observeSubtitles, 1000);
     return;
   }
 
-  console.log('[NeetCode Translator] Found subtitle container:', container.className);
+  log('Observing subtitle container');
 
-  observer = new MutationObserver((mutations) => {
+  subtitleObserver = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       if (mutation.type === 'characterData') {
         handleSubtitleChange(mutation.target.parentElement);
@@ -169,7 +279,7 @@ function setupObserver() {
         mutation.addedNodes.forEach(node => {
           if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.TEXT_NODE) {
             const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-            if (element && element.textContent?.trim()) {
+            if (element?.textContent?.trim()) {
               handleSubtitleChange(element);
             }
           }
@@ -178,19 +288,61 @@ function setupObserver() {
     }
   });
 
-  observer.observe(container, {
+  subtitleObserver.observe(container, {
     childList: true,
     subtree: true,
     characterData: true
   });
-
-  currentSubtitleElement = container;
-  console.log('[NeetCode Translator] Observer started');
 }
 
 /**
- * Check if translation is enabled
+ * Wait for transcript panel and extract translations
  */
+function waitForTranscript() {
+  const cues = document.querySelectorAll('.vp-transcript-cue');
+
+  if (cues.length > 0) {
+    log('Transcript panel detected');
+    translateTranscript();
+    return;
+  }
+
+  // Observe for transcript panel appearance
+  transcriptObserver = new MutationObserver((mutations, obs) => {
+    const cues = document.querySelectorAll('.vp-transcript-cue');
+    if (cues.length > 0) {
+      obs.disconnect();
+      log('Transcript panel appeared');
+      translateTranscript();
+    }
+  });
+
+  transcriptObserver.observe(document.body, {
+    childList: true,
+    subtree: true
+  });
+
+  // Also poll periodically
+  let attempts = 0;
+  const poll = setInterval(() => {
+    const cues = document.querySelectorAll('.vp-transcript-cue');
+    if (cues.length > 0) {
+      clearInterval(poll);
+      transcriptObserver?.disconnect();
+      translateTranscript();
+    }
+    attempts++;
+    if (attempts > 30) { // Stop after 30 seconds
+      clearInterval(poll);
+      log('Transcript panel not found, using on-the-fly translation');
+    }
+  }, 1000);
+}
+
+// ============================================
+// Settings & Init
+// ============================================
+
 async function checkEnabled() {
   return new Promise((resolve) => {
     chrome.runtime.sendMessage({ type: 'GET_SETTINGS' }, (response) => {
@@ -203,46 +355,35 @@ async function checkEnabled() {
   });
 }
 
-/**
- * Listen for settings changes
- */
 chrome.storage.onChanged.addListener((changes, namespace) => {
   if (namespace === 'sync' && changes.enabled) {
     isEnabled = changes.enabled.newValue;
-    console.log('[NeetCode Translator] Enabled:', isEnabled);
-    
-    if (!isEnabled) {
-      cleanup();
-    } else if (!observer) {
-      retryCount = 0;
-      setupObserver();
-    }
+    log('Enabled:', isEnabled);
   }
 });
 
-window.addEventListener('beforeunload', cleanup);
-
-/**
- * Initialize content script
- */
 async function init() {
   const isVimeoPlayer = window.location.hostname === 'player.vimeo.com';
-  const isNeetCode = window.location.hostname === 'neetcode.io';
-  
-  if (!isVimeoPlayer && !isNeetCode) {
+
+  if (!isVimeoPlayer) return;
+
+  log('Initializing on Vimeo player');
+
+  isEnabled = await checkEnabled();
+
+  if (!isEnabled) {
+    log('Extension disabled');
     return;
   }
 
-  console.log('[NeetCode Translator] Initializing on:', window.location.hostname);
-  
-  isEnabled = await checkEnabled();
-  
-  if (isEnabled) {
-    if (document.readyState === 'complete') {
-      setupObserver();
-    } else {
-      window.addEventListener('load', setupObserver);
-    }
+  // Wait for transcript and start translation
+  waitForTranscript();
+
+  // Start observing subtitles
+  if (document.readyState === 'complete') {
+    observeSubtitles();
+  } else {
+    window.addEventListener('load', observeSubtitles);
   }
 }
 
