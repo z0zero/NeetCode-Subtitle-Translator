@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "NeetCode Subtitle Translator",
+  "version": "1.0.0",
+  "description": "Translate NeetCode video subtitles from English to Indonesian",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": [
+    "https://neetcode.io/*",
+    "https://player.vimeo.com/*",
+    "https://translate.googleapis.com/*",
+    "https://api-free.deepl.com/*"
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://neetcode.io/*", "https://player.vimeo.com/*"],
+      "js": ["content/content.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
